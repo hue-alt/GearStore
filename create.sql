@@ -1,9 +1,8 @@
 create extension if not exists btree_gist;
 
 create sequence if not exists test_sequence
-minvalue 100
-maxvalue 200
-increment 5;
+minvalue 1000
+increment 1;
 
 create table if not exists equipment_categories(
     id   int generated always as identity primary key,
@@ -141,6 +140,48 @@ create table if not exists kit_items(
     check((model_id is not null and subkit_id is null) or (model_id is null and subkit_id is not null and subkit_id <> kit_id))
 );
 
+
+create table if not exists rental_orders(
+    id int primary key default nextval('test_sequence'),
+    uuid uuid not null unique default gen_random_uuid(),
+    idempotency_key text not null unique,
+    customer_id int not null references customers(id),
+    pricing_id int references pricing_rules(id),
+    order_status text not null default 'RESERVED',
+    check(order_status = 'RESERVED' or order_status = 'CONFIRMED' or order_status = 'CHECKED_OUT' or order_status = 'RETURNED' or order_status = 'CLOSED' or order_status = 'CANCELLED' or order_status = 'EXPIRED'),
+    rental_start timestamp not null,
+    rental_end timestamp not null,
+    check (rental_start < rental_end),
+    hold_expiry_date timestamptz,
+    actual_start timestamptz,
+    actual_end timestamptz,
+    check (actual_end is null or (actual_start is not null and actual_start <= actual_end)),
+    required_deposit numeric(12, 2) not null,
+    check (required_deposit >= 0),
+    rental_cost numeric(12, 2) not null,
+    check(rental_cost >= 0)
+);
+
+
+
+create table if not exists rental_order_items(
+    id int generated always as identity primary key,
+    order_id int not null  references rental_orders(id),
+    unit_id int not null references equipment_units(id),
+    kit_id int references kit_definitions(id),
+    unique(order_id, unit_id),
+    reservation_start timestamp not null,
+    reservation_end timestamp not null,
+    check (reservation_start < reservation_end),
+    daily_wage numeric(10, 2) not null,
+    check(daily_wage > 0),
+    buffer_hours smallint not null,
+    check(buffer_hours >= 0)
+);
+
+create table if not exists order_technicians(
+
+);
 --sample data
 insert into equipment_categories (name, parent_id) values
     ('Kamery', null),
