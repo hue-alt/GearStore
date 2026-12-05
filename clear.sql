@@ -1,3 +1,5 @@
+drop table if exists operations_history cascade;
+drop table if exists inspections cascade;
 drop table if exists order_technicians cascade;
 drop table if exists rental_order_items cascade;
 drop table if exists rental_orders cascade;

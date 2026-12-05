@@ -163,7 +163,6 @@ create table if not exists rental_orders(
 );
 
 
-
 create table if not exists rental_order_items(
     id int generated always as identity primary key,
     order_id int not null references rental_orders(id),
@@ -204,6 +203,76 @@ create table if not exists order_technicians(
         duty_period with &&
     ) where (booking_status in ('RESERVED', 'CONFIRMED'))
 );
+
+create table if not exists inspections(
+    id int generated always as identity,
+    order_id int not null references rental_orders(id),
+    unit_id int not null references equipment_units(id),
+    inspection_type text not null,
+    check(inspection_type = 'CHECK_OUT' or inspection_type = 'CHECK_IN' or inspection_type = 'MAINTENANCE'),
+    inspection_date timestamptz not null default current_timestamp,
+    inspector_name text not null,
+    assessment text not null,
+    check(assessment = 'OK' or assessment = 'MINOR_WEAR' or assessment = 'DAMAGED'),
+    fine numeric(10, 2) not null default 0,
+    check(fine >= 0),
+    notes jsonb,
+    primary key(id, inspection_date)
+)partition by range (inspection_date);
+
+create table if not exists inspections_2024 partition of inspections
+    for values from ('2024-01-01 00:00:00+00') to ('2025-01-01 00:00:00+00');
+
+create table if not exists inspections_2025 partition of inspections
+    for values from ('2025-01-01 00:00:00+00') to ('2026-01-01 00:00:00+00');
+
+create table if not exists inspections_2026 partition of inspections
+    for values from ('2026-01-01 00:00:00+00') to ('2027-01-01 00:00:00+00');
+
+create table if not exists default_option partition of inspections
+    default;
+
+
+create table if not exists operations_history(
+    id int generated always as identity,
+    order_id int not null references rental_orders(id),
+    idempotency_key text not null,
+    operation_date timestamptz not null default current_timestamp,
+    amount numeric(12, 2) not null,
+    check(amount > 0),
+    payment_method text not null,
+    check(payment_method = 'CASH' or payment_method = 'CARD' or payment_method = 'BANK_TRANSFER'
+              or payment_method = 'PAYPAL' or payment_method = 'OTHER'),
+    operation_type text not null,
+    check(operation_type = 'ADVANCE_PAYMENT' or operation_type = 'FINAL_PAYMENT'
+              or operation_type = 'DEPOSIT_LOCK'
+              or operation_type = 'DEPOSIT_REFUND' or operation_type = 'LATE_FEE_CHARGE'
+              or operation_type = 'DAMAGE_DEDUCTION'
+              or operation_type = 'CORRECTION'),
+    payment_amount numeric(12, 2) generated always as (
+        case
+            when operation_type = 'DEPOSIT_REFUND' then -amount
+            else amount
+        end
+    ) stored,
+    primary key(id, operation_date),
+    unique (idempotency_key, operation_date)
+)partition by range(operation_date);
+
+create table if not exists operations_history_2024 partition of operations_history
+    for values from ('2024-01-01 00:00:00+00') to ('2025-01-01 00:00:00+00');
+
+create table if not exists operations_history_2025 partition of operations_history
+    for values from ('2025-01-01 00:00:00+00') to ('2026-01-01 00:00:00+00');
+
+create table if not exists operations_history_2026 partition of operations_history
+    for values from('2026-01-01 00:00:00+00') to ('2027-01-01 00:00:00+00');
+
+create table if not exists default_operations partition of operations_history
+    default;
+
+
+
 --sample data
 insert into equipment_categories (name, parent_id) values
     ('Kamery', null),
@@ -237,8 +306,8 @@ insert into equipment_models (model_name, manufacturer, category_id, daily_rate,
 
 insert into equipment_models_history (model_id, daily_rate, deposit, replacement_value, buffer_hours, valid_period) values
     (1, 600.00, 2500.00, 28000.00, 24, '[2025-01-01 00:00:00+00, 2025-06-01 00:00:00+00)'::tstzrange),
-    (1, 650.00, 3000.00, 28000.00, 24, '[2025-06-01 00:00:00+00, )'::tstzrange),
-    (2,  60.00,  200.00,  1100.00, 12, '[2025-01-15 00:00:00+00, )'::tstzrange);
+    (1, 650.00, 3000.00, 28000.00, 24, '[2025-06-01 00:00:00+00,)'::tstzrange),
+    (2,  60.00,  200.00,  1100.00, 12, '[2025-01-15 00:00:00+00,)'::tstzrange);
 
 insert into pricing_rules (min_days, max_days, discount_rate, is_active) values
     (1,    3,  0.00, true),
@@ -254,11 +323,11 @@ insert into equipment_units (model_id, serial_number, inventory_code, location, 
     (3, 'SN777002', 'INV-STA-002', 'Archiwum', '2022-05-20', 'RETIRED');
 
 insert into equipment_units_history (unit_id, status, valid_period) values
-    (1, 'AVAILABLE',   '[2025-03-01 00:00:00+00, )'::tstzrange),
+    (1, 'AVAILABLE',   '[2025-03-01 00:00:00+00,)'::tstzrange),
     (3, 'AVAILABLE',   '[2025-04-15 00:00:00+00, 2025-08-01 10:00:00+00)'::tstzrange),
-    (3, 'MAINTENANCE', '[2025-08-01 10:00:00+00, )'::tstzrange),
+    (3, 'MAINTENANCE', '[2025-08-01 10:00:00+00,)'::tstzrange),
     (4, 'AVAILABLE',   '[2024-01-10 00:00:00+00, 2025-09-12 16:30:00+00)'::tstzrange),
-    (4, 'DAMAGED',     '[2025-09-12 16:30:00+00, )'::tstzrange);
+    (4, 'DAMAGED',     '[2025-09-12 16:30:00+00,)'::tstzrange);
 
 insert into kit_definitions (kit_name, is_active, discount_rate) values
     ('Zestaw filmowy',          true,  15.00),
@@ -283,6 +352,21 @@ insert into rental_order_items (order_id, unit_id, kit_id, reservation_start, re
 insert into order_technicians (order_id, technician_id, category_id, duty_period, hourly_wage, booking_status) values
     (1000, 1, 1, '[2026-05-01 08:00:00, 2026-05-05 16:00:00)'::tsrange, 120.50, 'COMPLETED'),
     (1001, 1, 1, '[2026-06-10 09:00:00, 2026-06-12 18:00:00)'::tsrange, 120.50, 'RESERVED');
+
+insert into inspections (order_id, unit_id, inspection_type, inspection_date, inspector_name, assessment, fine, notes) values
+    (1000, 4, 'MAINTENANCE', '2024-06-15 11:00:00+00', 'Marek Magazynier', 'OK',         0.00,   '{"note": "Przegląd okresowy 2024"}'::jsonb),
+    (1000, 1, 'CHECK_OUT',   '2025-05-01 08:05:00+00', 'Marek Magazynier', 'OK',         0.00,   '{"accessories": ["bateria x3", "ładowarka"]}'::jsonb),
+    (1000, 1, 'CHECK_IN',    '2026-05-05 07:55:00+00', 'Marek Magazynier', 'MINOR_WEAR', 0.00,   '{"comment": "Lekkie ślady na stopce"}'::jsonb),
+    (1000, 2, 'CHECK_IN',    '2026-05-05 08:00:00+00', 'Anna Serwisant',   'DAMAGED',    150.00, '{"damage": "Wgnieciona siatka mikrofonu"}'::jsonb);
+
+insert into operations_history (order_id, idempotency_key, operation_date, amount, payment_method, operation_type) values
+    (1000, 'pay-2024-001', '2024-11-10 12:00:00+00',  500.00, 'CARD',          'ADVANCE_PAYMENT'),
+    (1000, 'pay-2025-001', '2025-05-01 08:00:00+00', 2272.00, 'BANK_TRANSFER', 'FINAL_PAYMENT'),
+    (1000, 'pay-2026-001', '2026-05-01 08:02:00+00', 3200.00, 'CARD',          'DEPOSIT_LOCK'),
+    (1000, 'pay-2026-002', '2026-05-05 08:05:00+00',  150.00, 'OTHER',         'DAMAGE_DEDUCTION'),
+    (1000, 'pay-2026-003', '2026-05-05 08:10:00+00', 3050.00, 'CARD',          'DEPOSIT_REFUND'),
+    (1000, 'pay-2026-004', '2026-05-05 08:12:00+00',  100.00, 'CASH',          'LATE_FEE_CHARGE'),
+    (1001, 'pay-2026-005', '2026-06-08 15:00:00+00',  390.00, 'PAYPAL',        'ADVANCE_PAYMENT');
 
 
 

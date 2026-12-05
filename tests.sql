@@ -50,10 +50,10 @@ insert into equipment_models (model_name, manufacturer, category_id, daily_rate,
 values ('Nieznana kategoria', 'Sony', 999, 500.00, 100.00, 1000.00, 12);
 
 insert into equipment_models_history (model_id, daily_rate, deposit, replacement_value, buffer_hours, valid_period)
-values (999, 100.00, 50.00, 500.00, 12, '[2025-01-01 00:00:00+00, )'::tstzrange);
+values (999, 100.00, 50.00, 500.00, 12, '[2025-01-01 00:00:00+00,)'::tstzrange);
 
 insert into equipment_models_history (model_id, daily_rate, deposit, replacement_value, buffer_hours, valid_period)
-values (1, 500.00, 100.00, 400.00, -1, '[2025-01-01 00:00:00+00, )'::tstzrange);
+values (1, 500.00, 100.00, 400.00, -1, '[2025-01-01 00:00:00+00,)'::tstzrange);
 
 insert into pricing_rules (min_days, max_days, discount_rate)
 values (10, 5, 10.00);
@@ -71,10 +71,10 @@ insert into equipment_units (model_id, serial_number, inventory_code, location, 
 values (1, 'SN-TEST-2', 'INV-TEST-2', 'Regał A1', '2025-05-01', 'RENTED');
 
 insert into equipment_units_history (unit_id, status, valid_period)
-values (999, 'AVAILABLE', '[2025-05-01 00:00:00+00, )'::tstzrange);
+values (999, 'AVAILABLE', '[2025-05-01 00:00:00+00,)'::tstzrange);
 
 insert into equipment_units_history (unit_id, status, valid_period)
-values (1, 'BROKEN', '[2025-05-01 00:00:00+00, )'::tstzrange);
+values (1, 'BROKEN', '[2025-05-01 00:00:00+00,)'::tstzrange);
 
 insert into kit_definitions (kit_name, discount_rate)
 values ('Zestaw filmowy', 10.00);
@@ -126,3 +126,36 @@ values (1000, 1, 1, '[2026-07-01 10:00:00, 2026-07-01 14:00:00)'::tsrange, 120.5
 
 insert into order_technicians (order_id, technician_id, category_id, duty_period, hourly_wage, booking_status)
 values (1000, 1, 1, 'empty'::tsrange, 120.50, 'RESERVED');
+
+insert into inspections (order_id, unit_id, inspection_type, inspection_date, inspector_name, assessment, fine)
+values (1000, 1, 'AUDIT', '2026-05-05 09:00:00+00', 'Marek Magazynier', 'OK', 0.00);
+
+insert into inspections (order_id, unit_id, inspection_type, inspection_date, inspector_name, assessment, fine)
+values (1000, 1, 'CHECK_IN', '2026-05-05 09:00:00+00', 'Marek Magazynier', 'BROKEN', 0.00);
+
+insert into inspections (order_id, unit_id, inspection_type, inspection_date, inspector_name, assessment, fine)
+values (1000, 1, 'CHECK_IN', '2026-05-05 09:00:00+00', 'Marek Magazynier', 'DAMAGED', -50.00);
+
+insert into inspections (order_id, unit_id, inspection_type, inspection_date, inspector_name, assessment, fine)
+values (9999, 1, 'CHECK_IN', '2026-05-05 09:00:00+00', 'Marek Magazynier', 'OK', 0.00);
+
+insert into inspections (order_id, unit_id, inspection_type, inspection_date, inspector_name, assessment, fine)
+values (1000, 999, 'CHECK_IN', '2026-05-05 09:00:00+00', 'Marek Magazynier', 'OK', 0.00);
+
+insert into operations_history (order_id, idempotency_key, operation_date, amount, payment_method, operation_type)
+values (1000, 'pay-2026-001', '2026-05-01 08:02:00+00', 3200.00, 'CARD', 'DEPOSIT_LOCK');
+
+insert into operations_history (order_id, idempotency_key, operation_date, amount, payment_method, operation_type)
+values (1000, 'pay-test-zero', '2026-05-05 09:00:00+00', 0.00, 'CARD', 'ADVANCE_PAYMENT');
+
+insert into operations_history (order_id, idempotency_key, operation_date, amount, payment_method, operation_type)
+values (1000, 'pay-test-neg', '2026-05-05 09:00:00+00', -100.00, 'CARD', 'ADVANCE_PAYMENT');
+
+insert into operations_history (order_id, idempotency_key, operation_date, amount, payment_method, operation_type)
+values (1000, 'pay-test-method', '2026-05-05 09:00:00+00', 100.00, 'CRYPTO', 'ADVANCE_PAYMENT');
+
+insert into operations_history (order_id, idempotency_key, operation_date, amount, payment_method, operation_type)
+values (1000, 'pay-test-type', '2026-05-05 09:00:00+00', 100.00, 'CARD', 'BONUS');
+
+insert into operations_history (order_id, idempotency_key, operation_date, amount, payment_method, operation_type)
+values (9999, 'pay-test-fk', '2026-05-05 09:00:00+00', 100.00, 'CARD', 'ADVANCE_PAYMENT');
