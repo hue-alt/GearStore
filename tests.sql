@@ -93,3 +93,36 @@ values (1, 1, 2, 1);
 
 insert into kit_items (kit_id, model_id, subkit_id, quantity)
 values (1, null, 1, 1);
+
+insert into rental_orders (idempotency_key, customer_id, pricing_id, order_status, rental_start, rental_end, required_deposit, rental_cost)
+values ('req-sample-1001', 2, null, 'RESERVED', '2026-07-01 10:00:00', '2026-07-02 10:00:00', 1000.00, 500.00);
+
+insert into rental_orders (idempotency_key, customer_id, pricing_id, order_status, rental_start, rental_end, required_deposit, rental_cost)
+values ('req-test-status', 2, null, 'UNKNOWN', '2026-07-01 10:00:00', '2026-07-02 10:00:00', 1000.00, 500.00);
+
+insert into rental_orders (idempotency_key, customer_id, pricing_id, order_status, rental_start, rental_end, required_deposit, rental_cost)
+values ('req-test-dates', 2, null, 'RESERVED', '2026-07-05 10:00:00', '2026-07-02 10:00:00', 1000.00, 500.00);
+
+insert into rental_orders (idempotency_key, customer_id, pricing_id, order_status, rental_start, rental_end, actual_start, actual_end, required_deposit, rental_cost)
+values ('req-test-actual', 2, null, 'RETURNED', '2026-07-01 10:00:00', '2026-07-02 10:00:00', null, '2026-07-02 12:00:00+02', 1000.00, 500.00);
+
+insert into rental_order_items (order_id, unit_id, reservation_start, reservation_end, daily_wage, buffer_hours, allocation_status)
+values (1001, 1, '2026-07-01 10:00:00', '2026-07-02 10:00:00', 650.00, 24, 'RESERVED');
+
+insert into rental_orders (idempotency_key, customer_id, pricing_id, order_status, rental_start, rental_end, required_deposit, rental_cost)
+values ('req-test-overlap', 2, null, 'RESERVED', '2026-06-11 10:00:00', '2026-06-14 10:00:00', 3000.00, 1300.00);
+
+insert into rental_order_items (order_id, unit_id, reservation_start, reservation_end, daily_wage, buffer_hours, allocation_status)
+values ((select id from rental_orders where idempotency_key = 'req-test-overlap'), 1, '2026-06-11 10:00:00', '2026-06-11 18:00:00', 650.00, 24, 'RESERVED');
+
+insert into rental_order_items (order_id, unit_id, reservation_start, reservation_end, daily_wage, buffer_hours, allocation_status)
+values ((select id from rental_orders where idempotency_key = 'req-test-overlap'), 1, '2026-06-12 18:00:00', '2026-06-14 10:00:00', 650.00, 24, 'RESERVED');
+
+insert into order_technicians (order_id, technician_id, category_id, duty_period, hourly_wage, booking_status)
+values ((select id from rental_orders where idempotency_key = 'req-test-overlap'), 1, 1, '[2026-06-11 10:00:00, 2026-06-11 14:00:00)'::tsrange, 120.50, 'RESERVED');
+
+insert into order_technicians (order_id, technician_id, category_id, duty_period, hourly_wage, booking_status)
+values (1000, 1, 1, '[2026-07-01 10:00:00, 2026-07-01 14:00:00)'::tsrange, 120.50, 'BUSY');
+
+insert into order_technicians (order_id, technician_id, category_id, duty_period, hourly_wage, booking_status)
+values (1000, 1, 1, 'empty'::tsrange, 120.50, 'RESERVED');

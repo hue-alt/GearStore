@@ -166,7 +166,7 @@ create table if not exists rental_orders(
 
 create table if not exists rental_order_items(
     id int generated always as identity primary key,
-    order_id int not null  references rental_orders(id),
+    order_id int not null references rental_orders(id),
     unit_id int not null references equipment_units(id),
     kit_id int references kit_definitions(id),
     unique(order_id, unit_id),
@@ -176,11 +176,33 @@ create table if not exists rental_order_items(
     daily_wage numeric(10, 2) not null,
     check(daily_wage > 0),
     buffer_hours smallint not null,
-    check(buffer_hours >= 0)
+    check(buffer_hours >= 0),
+    allocation_status text not null default 'RESERVED',
+    check(allocation_status = 'RESERVED' or allocation_status = 'CHECKED_OUT' or allocation_status = 'RETURNED' or allocation_status = 'CANCELLED'),
+    blocked_period tsrange generated always as (
+        tsrange(reservation_start, reservation_end + make_interval(hours => buffer_hours), '[)')
+    ) stored,
+    exclude using gist (
+        unit_id with =,
+        blocked_period with &&
+    ) where (allocation_status in ('RESERVED', 'CHECKED_OUT'))
 );
 
 create table if not exists order_technicians(
-
+    id int generated always as identity primary key,
+    order_id int not null references rental_orders(id),
+    technician_id int not null references technicians(id),
+    category_id int not null references equipment_categories(id),
+    duty_period tsrange not null,
+    check(not isempty(duty_period) and not lower_inf(duty_period) and not upper_inf(duty_period)),
+    hourly_wage numeric(10, 2) not null,
+    check(hourly_wage > 0),
+    booking_status text not null default 'RESERVED',
+    check(booking_status = 'RESERVED' or booking_status = 'CONFIRMED' or booking_status = 'COMPLETED' or booking_status = 'CANCELLED'),
+    exclude using gist (
+        technician_id with =,
+        duty_period with &&
+    ) where (booking_status in ('RESERVED', 'CONFIRMED'))
 );
 --sample data
 insert into equipment_categories (name, parent_id) values
@@ -248,6 +270,19 @@ insert into kit_items (kit_id, model_id, subkit_id, quantity) values
     (1, 2,    null, 2),
     (2, null, 1,    1),
     (2, 3,    null, 1);
+
+insert into rental_orders (idempotency_key, customer_id, pricing_id, order_status, rental_start, rental_end, hold_expiry_date, actual_start, actual_end, required_deposit, rental_cost) values
+    ('req-sample-1000', 2, 2,    'RETURNED', '2026-05-01 08:00:00', '2026-05-05 08:00:00', null, '2026-05-01 08:10:00+02', '2026-05-05 07:50:00+02', 3200.00, 2772.00),
+    ('req-sample-1001', 2, null, 'RESERVED', '2026-06-10 10:00:00', '2026-06-12 10:00:00', '2026-06-09 10:00:00+02', null, null, 3000.00, 1300.00);
+
+insert into rental_order_items (order_id, unit_id, kit_id, reservation_start, reservation_end, daily_wage, buffer_hours, allocation_status) values
+    (1000, 1, 1,    '2026-05-01 08:00:00', '2026-05-05 08:00:00', 650.00, 24, 'RETURNED'),
+    (1000, 2, 1,    '2026-05-01 08:00:00', '2026-05-05 08:00:00',  60.00, 12, 'RETURNED'),
+    (1001, 1, null, '2026-06-10 10:00:00', '2026-06-12 10:00:00', 650.00, 24, 'RESERVED');
+
+insert into order_technicians (order_id, technician_id, category_id, duty_period, hourly_wage, booking_status) values
+    (1000, 1, 1, '[2026-05-01 08:00:00, 2026-05-05 16:00:00)'::tsrange, 120.50, 'COMPLETED'),
+    (1001, 1, 1, '[2026-06-10 09:00:00, 2026-06-12 18:00:00)'::tsrange, 120.50, 'RESERVED');
 
 
 
