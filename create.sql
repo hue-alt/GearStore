@@ -272,6 +272,118 @@ create table if not exists default_operations partition of operations_history
     default;
 
 
+create or replace function getKitItems(p_kit_id int)
+returns table(model_id int, total_quantity int)
+language sql
+stable
+as $$
+    with recursive itemCount as(
+        --starting point: get all items for the given kit_id
+        select model_id, subkit_id, quantity, 1 as depth from kit_items as kits
+        where kit_id = p_kit_id
+        union all
+        --recursive part: for each subkit_id, get its items and multiply the quantity by the parent quantity
+        select kits.model_id, kits.subkit_id, kits.quantity * itemCount.quantity, itemCount.depth + 1
+        from kit_items as kits
+        inner join itemCount on kits.kit_id = itemCount.subkit_id
+        where itemCount.subkit_id is not null and itemCount.depth < 10
+    )
+    select itemCount.model_id, sum(itemCount.quantity)::int as total_quantity from itemCount
+    where itemCount.model_id is not null
+    group by itemCount.model_id;
+$$;
+
+create or replace function getAvailableUnits(p_start timestamp, p_end timestamp)
+returns table (unit_id int, model_id int, model_name text, serial_number text, inventory_code text, location text, daily_rate numeric)
+language sql
+stable
+as $$
+    select eu.id, em.id, model_name, serial_number, inventory_code, location, daily_rate from equipment_units as eu
+    join equipment_models as em on eu.model_id = em.id
+    where current_status = 'AVAILABLE'
+    and not exists(
+        select 1 from rental_order_items as roi
+        where roi.unit_id = eu.id
+        and roi.allocation_status in ('RESERVED', 'CHECKED_OUT')
+        and roi.blocked_period && tsrange(p_start, p_end + make_interval(hours => em.buffer_hours), '[)')
+    );
+$$;
+
+create or replace function getTotalRentalCost(p_daily_rate numeric, p_days int, p_discount_rate numeric)
+returns numeric
+language sql
+stable
+as $$
+    select round(p_daily_rate * p_days * (1 - greatest(max(discount_rate), p_discount_rate) / 100.0), 2) from pricing_rules
+    where is_active = true
+    and p_days between min_days and max_days;
+    $$;
+
+create or replace view rentalAndReturnOrders as
+    select ro.id as order_id, ro.order_status, roi.allocation_status, roi.reservation_start, roi.reservation_end, em.model_name, eu.serial_number,
+    eu.inventory_code, eu.location, ro.customer_id, c.phone_number, c.email_address,
+        case
+            when roi.allocation_status = 'RESERVED' then 'CHECK_OUT'
+            else 'CHECK_IN'
+        end as warehouse_action,
+
+        case
+            when c.client_type = 'INDIVIDUAL' then ic.first_name || ' ' || ic.last_name
+            else bc.company_name
+        end as customer_name
+    from rental_orders as ro
+    join rental_order_items as roi on ro.id = roi.order_id
+    join equipment_units as eu on roi.unit_id = eu.id
+    join equipment_models as em on eu.model_id = em.id
+    join customers as c on ro.customer_id = c.id
+    left join individual_customers as ic on c.id = ic.clients_id
+    left join business_customers as bc on c.id = bc.customer_id
+    where (ro.order_status in ('RESERVED', 'CONFIRMED') and roi.allocation_status = 'RESERVED' and roi.reservation_start::date = current_date)
+    or (ro.order_status = 'CHECKED_OUT'and roi.allocation_status = 'CHECKED_OUT' and roi.reservation_end::date = current_date);
+
+
+
+
+create or replace view afterDeadlineRate as
+    select roi.order_id, c.id as customer_id, c.client_type,
+        case
+        when c.client_type = 'INDIVIDUAL' then ic.first_name || ' ' || ic.last_name
+        else bc.company_name
+    end as customer_name,
+    c.phone_number, c.email_address, em.model_name, eu.serial_number, eu.inventory_code,
+    roi.reservation_end as planned_return,
+    greatest(1, current_date - roi.reservation_end::date) as overdue_days,
+    roi.daily_wage, em.replacement_value,
+    least(round(greatest(1, current_date - roi.reservation_end::date) * roi.daily_wage, 2), em.replacement_value) as current_late_fee
+    from rental_order_items as roi
+    join rental_orders as ro on ro.id = roi.order_id
+    join customers as c on ro.customer_id = c.id
+    join equipment_units as eu on roi.unit_id = eu.id
+    join equipment_models as em on eu.model_id = em.id
+    left join individual_customers as ic on c.id = ic.clients_id
+    left join business_customers as bc on c.id = bc.customer_id
+    where ro.order_status = 'CHECKED_OUT' and roi.allocation_status = 'CHECKED_OUT' and roi.reservation_end < current_timestamp;
+
+
+create or replace view reservedButDestroyed as
+    select roi.order_id, ro.order_status, roi.reservation_start as planned_pickup, c.id as customer_id, c.client_type,
+        case
+        when c.client_type = 'INDIVIDUAL' then ic.first_name || ' ' || ic.last_name
+        else bc.company_name
+    end as customer_name,
+    c.phone_number, c.email_address, em.model_name, eu.serial_number, eu.inventory_code, eu.current_status
+    from rental_order_items as roi
+    join rental_orders as ro on ro.id = roi.order_id
+    join customers as c on ro.customer_id = c.id
+    join equipment_units as eu on roi.unit_id = eu.id
+    join equipment_models as em on eu.model_id = em.id
+    left join individual_customers as ic on c.id = ic.clients_id
+    left join business_customers as bc on c.id = bc.customer_id
+    where ro.order_status in ('RESERVED', 'CONFIRMED') and roi.allocation_status = 'RESERVED'
+    and roi.reservation_start >= current_timestamp and eu.current_status <> 'AVAILABLE';
+
+
+
 
 --sample data
 insert into equipment_categories (name, parent_id) values
@@ -341,13 +453,19 @@ insert into kit_items (kit_id, model_id, subkit_id, quantity) values
     (2, 3,    null, 1);
 
 insert into rental_orders (idempotency_key, customer_id, pricing_id, order_status, rental_start, rental_end, hold_expiry_date, actual_start, actual_end, required_deposit, rental_cost) values
-    ('req-sample-1000', 2, 2,    'RETURNED', '2026-05-01 08:00:00', '2026-05-05 08:00:00', null, '2026-05-01 08:10:00+02', '2026-05-05 07:50:00+02', 3200.00, 2772.00),
-    ('req-sample-1001', 2, null, 'RESERVED', '2026-06-10 10:00:00', '2026-06-12 10:00:00', '2026-06-09 10:00:00+02', null, null, 3000.00, 1300.00);
+    ('req-sample-1000', 2, 2,    'RETURNED',    '2026-05-01 08:00:00', '2026-05-05 08:00:00', null, '2026-05-01 08:10:00+02', '2026-05-05 07:50:00+02', 3200.00, 2772.00),
+    ('req-sample-1001', 2, null, 'RESERVED',    '2026-06-10 10:00:00', '2026-06-12 10:00:00', '2026-06-09 10:00:00+02', null, null, 3000.00, 1300.00),
+    ('req-sample-1002', 1, 1,    'CONFIRMED',   localtimestamp, localtimestamp + interval '2 days', null, null, null, 200.00, 108.00),
+    ('req-sample-1003', 1, 1,    'CHECKED_OUT', localtimestamp - interval '5 days', localtimestamp - interval '2 days', null, current_timestamp - interval '5 days', null, 3000.00, 1950.00),
+    ('req-sample-1004', 2, 1,    'RESERVED',    localtimestamp + interval '5 days', localtimestamp + interval '7 days', current_timestamp + interval '1 day', null, null, 0.00, 240.00);
 
 insert into rental_order_items (order_id, unit_id, kit_id, reservation_start, reservation_end, daily_wage, buffer_hours, allocation_status) values
     (1000, 1, 1,    '2026-05-01 08:00:00', '2026-05-05 08:00:00', 650.00, 24, 'RETURNED'),
     (1000, 2, 1,    '2026-05-01 08:00:00', '2026-05-05 08:00:00',  60.00, 12, 'RETURNED'),
-    (1001, 1, null, '2026-06-10 10:00:00', '2026-06-12 10:00:00', 650.00, 24, 'RESERVED');
+    (1001, 1, null, '2026-06-10 10:00:00', '2026-06-12 10:00:00', 650.00, 24, 'RESERVED'),
+    (1002, 2, null, localtimestamp, localtimestamp + interval '2 days', 60.00, 12, 'RESERVED'),
+    (1003, 1, null, localtimestamp - interval '5 days', localtimestamp - interval '2 days', 650.00, 24, 'CHECKED_OUT'),
+    (1004, 4, null, localtimestamp + interval '5 days', localtimestamp + interval '7 days', 120.00, 0, 'RESERVED');
 
 insert into order_technicians (order_id, technician_id, category_id, duty_period, hourly_wage, booking_status) values
     (1000, 1, 1, '[2026-05-01 08:00:00, 2026-05-05 16:00:00)'::tsrange, 120.50, 'COMPLETED'),

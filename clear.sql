@@ -17,4 +17,10 @@ drop table if exists individual_customers cascade;
 drop table if exists customers cascade;
 drop table if exists equipment_categories cascade;
 drop sequence if exists test_sequence;
+drop view if exists reservedButDestroyed;
+drop view if exists afterDeadlineRate;
+drop view if exists rentalAndReturnOrders;
+drop function if exists getKitItems;
+drop function if exists getAvailableUnits;
+drop function if exists getTotalRentalCost;
 
