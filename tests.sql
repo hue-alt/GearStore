@@ -159,3 +159,53 @@ values (1000, 'pay-test-type', '2026-05-05 09:00:00+00', 100.00, 'CARD', 'BONUS'
 
 insert into operations_history (order_id, idempotency_key, operation_date, amount, payment_method, operation_type)
 values (9999, 'pay-test-fk', '2026-05-05 09:00:00+00', 100.00, 'CARD', 'ADVANCE_PAYMENT');
+
+select * from getKitItems(2);
+select * from getKitItems(4);
+select * from getKitItems(3);
+select * from getAvailableUnits('2026-06-12 12:00:00', '2026-06-14 12:00:00');
+select * from getAvailableUnits('2026-06-13 10:00:00', '2026-06-15 10:00:00');
+select getTotalRentalCost(650.00, 5, 10.00);
+select * from rentalAndReturnOrders;
+select * from afterDeadlineRate;
+select * from reservedButDestroyed;
+
+select * from revenueReport;
+select * from modelRoiReport;
+select * from generateCalendar('2026-08-01', '2026-08-12');
+select * from borrowers;
+select * from archivedInspections(1, '2025-04-15 12:00:00+00');
+select * from archivedInspections(1, '2025-06-01 00:00:00+00');
+select * from archivedInspections(2, '2025-05-01 12:00:00+00');
+select * from archivedInspections(3, '2025-09-01 12:00:00+00');
+
+update rental_orders set order_status = 'RESERVED' where id = 1006;
+update rental_orders set order_status = 'CONFIRMED' where id = 1007;
+update rental_orders set order_status = 'RESERVED' where id = 1008;
+update rental_orders set order_status = 'CHECKED_OUT' where id = 1001;
+update rental_orders set order_status = 'RESERVED' where id = 1003;
+
+insert into rental_orders (idempotency_key, customer_id, pricing_id, order_status, rental_start, rental_end, required_deposit, rental_cost)
+values ('req-test-b2c-noconfirm', 3, 1, 'RESERVED', '2026-09-01 10:00:00', '2026-09-03 10:00:00', 200.00, 500.00);
+update rental_orders set order_status = 'CONFIRMED' where idempotency_key = 'req-test-b2c-noconfirm';
+
+insert into rental_orders (idempotency_key, customer_id, pricing_id, order_status, rental_start, rental_end, required_deposit, rental_cost)
+values ('req-test-b2b-ok', 2, 1, 'RESERVED', '2026-09-05 10:00:00', '2026-09-07 10:00:00', 0.00, 1000.00);
+update rental_orders set order_status = 'CONFIRMED' where idempotency_key = 'req-test-b2b-ok';
+
+insert into rental_orders (idempotency_key, customer_id, pricing_id, order_status, rental_start, rental_end, required_deposit, rental_cost)
+values ('req-test-b2b-limit', 2, 1, 'RESERVED', '2026-09-10 10:00:00', '2026-09-12 10:00:00', 0.00, 25000.00);
+update rental_orders set order_status = 'CONFIRMED' where idempotency_key = 'req-test-b2b-limit';
+
+update operations_history set amount = 9999.00 where idempotency_key = 'pay-2026-001';
+delete from operations_history where idempotency_key = 'pay-2026-001';
+
+insert into kit_items (kit_id, model_id, subkit_id, quantity) values (1, null, 2, 1);
+insert into kit_items (kit_id, model_id, subkit_id, quantity) values (3, null, 2, 1);
+insert into kit_items (kit_id, model_id, subkit_id, quantity) values (1, null, 3, 1);
+
+update equipment_units set current_status = 'MAINTENANCE' where id = 2;
+select * from equipment_units_history where unit_id = 2 order by id;
+
+update equipment_models set daily_rate = 700.00 where id = 1;
+select * from equipment_models_history where model_id = 1 order by id;

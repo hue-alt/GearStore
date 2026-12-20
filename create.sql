@@ -491,6 +491,179 @@ $$;
 
 
 
+create or replace function rental_orders_trigger()
+returns trigger
+language plpgsql
+as $$
+    declare
+        p_paid numeric;
+        p_client_type text;
+        p_blocked boolean;
+        p_credit_limit numeric;
+        p_total_cost numeric;
+        p_total_paid numeric;
+    begin
+        if old.order_status = new.order_status then
+            return new;
+        end if;
+
+        if old.order_status = 'CLOSED' or old.order_status = 'CANCELLED' or old.order_status = 'EXPIRED' then
+            raise exception 'Cannot change order_status from % to %', old.order_status, new.order_status;
+        end if;
+
+        if old.order_status = 'RESERVED' and new.order_status not in ('CONFIRMED', 'CANCELLED', 'EXPIRED') then
+            raise exception 'Invalid order_status transition from % to %', old.order_status, new.order_status;
+        end if;
+
+        if old.order_status = 'CONFIRMED' and new.order_status not in ('CHECKED_OUT', 'CANCELLED') then
+            raise exception 'Invalid order_status transition from % to %', old.order_status, new.order_status;
+        end if;
+
+        if old.order_status = 'CHECKED_OUT' and new.order_status != 'RETURNED' then
+            raise exception 'Invalid order_status transition from % to %', old.order_status, new.order_status;
+        end if;
+
+        if old.order_status = 'RETURNED' and new.order_status != 'CLOSED' then
+            raise exception 'Invalid order_status transition from % to %', old.order_status, new.order_status;
+        end if;
+
+        if new.order_status = 'CONFIRMED' then
+            select coalesce(sum(amount), 0) into p_paid from operations_history
+            where order_id = new.id and operation_type in ('ADVANCE_PAYMENT', 'FINAL_PAYMENT');
+
+            if p_paid < round(new.rental_cost * 0.30, 2) then
+                select c.client_type, c.blocked_account, coalesce(bc.credit_limit, 0) into p_client_type, p_blocked, p_credit_limit from customers as c
+                left join business_customers as bc on bc.customer_id = c.id where c.id = new.customer_id;
+
+                if p_blocked or p_client_type <> 'BUSINESS' then
+                    raise exception 'Required 30 percent advance payment missing and customer % is not eligible for B2B credit', new.customer_id;
+                end if;
+
+                select coalesce(sum(rental_cost), 0) into p_total_cost from rental_orders
+                where customer_id = new.customer_id and order_status in ('RESERVED', 'CONFIRMED', 'CHECKED_OUT', 'RETURNED');
+
+                select coalesce(sum(oh.amount), 0) into p_total_paid from operations_history as oh
+                join rental_orders as ro on ro.id = oh.order_id where ro.customer_id = new.customer_id and ro.order_status in ('RESERVED', 'CONFIRMED', 'CHECKED_OUT', 'RETURNED')
+                and oh.operation_type in ('ADVANCE_PAYMENT', 'FINAL_PAYMENT');
+
+                if (p_total_cost - p_total_paid) > p_credit_limit then
+                    raise exception 'B2B credit limit (%) exceeded (unpaid total: %)', p_credit_limit, (p_total_cost - p_total_paid);
+                end if;
+            end if;
+        end if;
+
+        return new;
+    end;
+$$;
+
+create trigger rental_orders_status
+before update on rental_orders
+for each row
+execute function rental_orders_trigger();
+
+
+
+create or replace function operations_history_trigger()
+returns trigger
+language plpgsql
+as $$
+    begin
+        raise exception 'Cannot update or delete % entry in operations_history. Add a CORRECTION entry instead.', old.operation_type;
+    end;
+$$;
+
+create trigger operations_history_status
+before update or delete on operations_history
+for each row
+execute function operations_history_trigger();
+
+
+create or replace function kit_items_trigger()
+returns trigger
+language plpgsql
+as $$
+    begin
+        if new.subkit_id is null then
+            return new;
+        end if;
+        if new.subkit_id = new.kit_id then
+            raise exception 'Kit % cannot contain itself.', new.kit_id;
+        end if;
+        if exists (
+            with recursive check_cycle as (
+                --starting point: get all items for the given kit_id
+                select ki.kit_id, ki.subkit_id, 1 as depth
+                from kit_items as ki
+                where ki.kit_id = new.subkit_id and ki.subkit_id is not null and ki.id <> new.id
+                union all
+                --recursive part: for each subkit_id, get its items and check if it leads back to the original kit_id
+                select ki.kit_id, ki.subkit_id, check_cycle.depth + 1
+                from kit_items as ki
+                join check_cycle on ki.kit_id = check_cycle.subkit_id
+                where ki.subkit_id is not null and ki.id <> new.id and check_cycle.depth < 10
+            )
+            select 1 from check_cycle where subkit_id = new.kit_id
+        ) then
+            raise exception 'Cycle detected in kit_items: kit % cannot contain subkit %.', new.kit_id, new.subkit_id;
+        end if;
+        return new;
+    end;
+$$;
+
+create trigger kit_items_status
+before insert or update on kit_items
+for each row
+execute function kit_items_trigger();
+
+
+create or replace function equipment_units_trigger()
+returns trigger
+language plpgsql
+as $$
+    begin
+        if tg_op = 'INSERT' then
+            insert into equipment_units_history (unit_id, status, valid_period) values (new.id, new.current_status, tstzrange(now(), null, '[)'));
+        elsif tg_op = 'UPDATE' and old.current_status is distinct from new.current_status then
+            update equipment_units_history set valid_period = tstzrange(lower(valid_period), now(), '[)')
+            where unit_id = old.id and upper_inf(valid_period);
+            insert into equipment_units_history (unit_id, status, valid_period) values (new.id, new.current_status, tstzrange(now(), null, '[)'));
+        end if;
+        return null;
+    end;
+$$;
+
+
+create trigger equipment_units_status
+after insert or update on equipment_units
+for each row
+execute function equipment_units_trigger();
+
+
+create or replace function equipment_models_trigger()
+returns trigger
+language plpgsql
+as $$
+    begin
+        if tg_op = 'INSERT' then
+            insert into equipment_models_history (model_id, daily_rate, deposit, replacement_value, buffer_hours, valid_period)
+            values (new.id, new.daily_rate, new.deposit, new.replacement_value, new.buffer_hours, tstzrange(now(), null, '[)'));
+        elsif tg_op = 'UPDATE' and (old.daily_rate is distinct from new.daily_rate or old.deposit is distinct from new.deposit
+            or old.replacement_value is distinct from new.replacement_value or old.buffer_hours is distinct from new.buffer_hours
+        ) then update equipment_models_history set valid_period = tstzrange(lower(valid_period), now(), '[)') where model_id = old.id and upper_inf(valid_period);
+            insert into equipment_models_history (model_id, daily_rate, deposit, replacement_value, buffer_hours, valid_period)
+            values (new.id, new.daily_rate, new.deposit, new.replacement_value, new.buffer_hours, tstzrange(now(), null, '[)'));
+        end if;
+        return null;
+    end;
+$$;
+
+
+create trigger equipment_models_status
+after insert or update on equipment_models
+for each row
+execute function equipment_models_trigger();
+
+
 --sample data
 insert into equipment_categories (name, parent_id) values
     ('Kamery', null),
@@ -528,9 +701,15 @@ insert into equipment_models (model_name, manufacturer, category_id, daily_rate,
     ('Lampa Aputure 600d','Aputure', 4, 250.00,  800.00,  8500.00, 12, '{"power": "600W", "mount": "Bowens"}'::jsonb);
 
 insert into equipment_models_history (model_id, daily_rate, deposit, replacement_value, buffer_hours, valid_period) values
-    (1, 600.00, 2500.00, 28000.00, 24, '[2025-01-01 00:00:00+00, 2025-06-01 00:00:00+00)'::tstzrange),
-    (1, 650.00, 3000.00, 28000.00, 24, '[2025-06-01 00:00:00+00,)'::tstzrange),
-    (2,  60.00,  200.00,  1100.00, 12, '[2025-01-15 00:00:00+00,)'::tstzrange);
+    (1, 600.00, 2500.00, 28000.00, 24, '[2025-01-01 00:00:00+00, 2025-06-01 00:00:00+00)'::tstzrange);
+
+update equipment_models_history
+set valid_period = '[2025-06-01 00:00:00+00,)'::tstzrange
+where model_id = 1 and upper_inf(valid_period);
+
+update equipment_models_history
+set valid_period = '[2025-01-15 00:00:00+00,)'::tstzrange
+where model_id = 2 and upper_inf(valid_period);
 
 insert into pricing_rules (min_days, max_days, discount_rate, is_active) values
     (1,    3,  0.00, true),
@@ -547,11 +726,20 @@ insert into equipment_units (model_id, serial_number, inventory_code, location, 
     (4, 'SN888001', 'INV-CAM-002', 'Regał A2', '2025-05-10', 'AVAILABLE');
 
 insert into equipment_units_history (unit_id, status, valid_period) values
-    (1, 'AVAILABLE',   '[2025-03-01 00:00:00+00,)'::tstzrange),
-    (3, 'AVAILABLE',   '[2025-04-15 00:00:00+00, 2025-08-01 10:00:00+00)'::tstzrange),
-    (3, 'MAINTENANCE', '[2025-08-01 10:00:00+00,)'::tstzrange),
-    (4, 'AVAILABLE',   '[2024-01-10 00:00:00+00, 2025-09-12 16:30:00+00)'::tstzrange),
-    (4, 'DAMAGED',     '[2025-09-12 16:30:00+00,)'::tstzrange);
+    (3, 'AVAILABLE', '[2025-04-15 00:00:00+00, 2025-08-01 10:00:00+00)'::tstzrange),
+    (4, 'AVAILABLE', '[2024-01-10 00:00:00+00, 2025-09-12 16:30:00+00)'::tstzrange);
+
+update equipment_units_history
+set valid_period = '[2025-03-01 00:00:00+00,)'::tstzrange
+where unit_id = 1 and upper_inf(valid_period);
+
+update equipment_units_history
+set valid_period = '[2025-08-01 10:00:00+00,)'::tstzrange
+where unit_id = 3 and upper_inf(valid_period);
+
+update equipment_units_history
+set valid_period = '[2025-09-12 16:30:00+00,)'::tstzrange
+where unit_id = 4 and upper_inf(valid_period);
 
 insert into kit_definitions (kit_name, is_active, discount_rate) values
     ('Zestaw filmowy',          true,  15.00),
