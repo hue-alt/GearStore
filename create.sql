@@ -384,6 +384,112 @@ create or replace view reservedButDestroyed as
 
 
 
+create or replace view revenueReport as
+    select date_trunc('year', oh.operation_date)::date as year, date_trunc('quarter', oh.operation_date)::date as quarter, date_trunc('month', oh.operation_date)::date as month, c.client_type,
+        coalesce(sum(oh.amount) filter (where oh.operation_type in ('ADVANCE_PAYMENT', 'FINAL_PAYMENT')), 0) as rental_revenue,
+        coalesce(sum(oh.amount) filter (where oh.operation_type = 'LATE_FEE_CHARGE'), 0) as late_fees,
+        coalesce(sum(oh.amount) filter (where oh.operation_type = 'DAMAGE_DEDUCTION'), 0) as damage_deductions,
+        coalesce(sum(oh.payment_amount) filter (where oh.operation_type in ('DEPOSIT_LOCK', 'DEPOSIT_REFUND')), 0) as deposit_balance
+    from operations_history as oh
+    join rental_orders as ro on ro.id = oh.order_id
+    join customers as c on c.id = ro.customer_id
+    group by rollup (date_trunc('year', oh.operation_date)::date, date_trunc('quarter', oh.operation_date)::date, date_trunc('month', oh.operation_date)::date, c.client_type);
+
+
+create or replace view modelRoiReport as
+with rental_stats as (
+    select eu.model_id, sum(greatest(1, roi.reservation_end::date - roi.reservation_start::date))::int as total_rental_days, round(sum(greatest(1, roi.reservation_end::date - roi.reservation_start::date) * roi.daily_wage), 2) as total_revenue
+    from rental_order_items as roi
+    join equipment_units as eu on eu.id = roi.unit_id
+    where roi.allocation_status <> 'CANCELLED'
+    group by eu.model_id
+),
+damage_stats as (
+    select eu.model_id, coalesce(sum(i.fine), 0) as total_damage_fines
+    from inspections as i
+    join equipment_units as eu on eu.id = i.unit_id
+    where i.assessment = 'DAMAGED'
+    group by eu.model_id
+)
+select equipment_models.id, equipment_models.model_name, equipment_models.manufacturer, equipment_categories.name as category_name,
+    equipment_models.daily_rate, equipment_models.replacement_value,
+    coalesce(rental_stats.total_revenue, 0) as total_revenue,
+    coalesce(damage_stats.total_damage_fines, 0) as total_damage_fines,
+    coalesce(rental_stats.total_rental_days, 0) as total_rental_days,
+    coalesce(round(coalesce(rental_stats.total_revenue, 0) * 100.0 / nullif(sum(coalesce(rental_stats.total_revenue, 0)) over w, 0), 2), 0) as category_revenue_share_pct,
+    rank() over (w order by coalesce(rental_stats.total_revenue, 0) desc) as category_rank
+from equipment_models
+join equipment_categories on equipment_models.category_id = equipment_categories.id
+left join rental_stats on equipment_models.id = rental_stats.model_id
+left join damage_stats on equipment_models.id = damage_stats.model_id
+window w as (partition by equipment_models.category_id)
+order by equipment_models.id;
+
+create or replace function generateCalendar(start_date date, end_date date)
+returns table(date date, occupied_units int)
+language sql
+stable as
+$$
+    select d::date, count(distinct roi.unit_id)::int as occupied_units
+    from generate_series(start_date, end_date, '1 day') as d
+    left join rental_order_items roi on roi.allocation_status <> 'CANCELLED' and roi.blocked_period && tsrange(d, d + interval '1 day', '[)')
+    group by d::date
+    order by d::date;
+$$;
+
+
+create or replace view borrowers as
+    with sumClient as (
+    select customer_id, count(*) as order_amount, sum(rental_cost) as order_revenue from rental_orders
+    where order_status not in ('CANCELLED', 'EXPIRED')
+    group by customer_id
+),
+    rentalHistory as (
+        select ro.customer_id,
+            coalesce(sum(oh.amount) filter (where oh.operation_type in ('ADVANCE_PAYMENT', 'FINAL_PAYMENT')), 0) as total_paid,
+            coalesce(sum(oh.amount) filter (where oh.operation_type in ('LATE_FEE_CHARGE', 'DAMAGE_DEDUCTION')), 0) as total_penalties
+        from operations_history as oh
+        join rental_orders as ro on ro.id = oh.order_id
+        where ro.order_status not in ('CANCELLED', 'EXPIRED')
+        group by ro.customer_id
+)
+    select customers.id, customers.client_type,
+        case
+            when customers.client_type = 'INDIVIDUAL' then ic.first_name || ' ' || ic.last_name
+            else bc.company_name
+        end as customer_name,
+        customers.phone_number, customers.email_address, sumClient.order_amount, sumClient.order_revenue,
+        coalesce(rentalHistory.total_paid, 0) as total_paid,
+        coalesce(rentalHistory.total_penalties, 0) as total_penalties,
+        (sumClient.order_revenue + coalesce(rentalHistory.total_penalties, 0) - coalesce(rentalHistory.total_paid, 0)) as debt,
+        jsonb_build_object(
+            'orders_count', sumClient.order_amount,
+            'rental_cost', sumClient.order_revenue,
+            'penalties', coalesce(rentalHistory.total_penalties, 0),
+            'paid', coalesce(rentalHistory.total_paid, 0),
+            'debt', sumClient.order_revenue + coalesce(rentalHistory.total_penalties, 0) - coalesce(rentalHistory.total_paid, 0)
+        ) as debt_summary
+    from customers
+    left join individual_customers as ic on ic.clients_id = customers.id
+    left join business_customers as bc on bc.customer_id = customers.id
+    join sumClient on sumClient.customer_id = customers.id
+    left join rentalHistory on rentalHistory.customer_id = customers.id
+    where (sumClient.order_revenue + coalesce(rentalHistory.total_penalties, 0) - coalesce(rentalHistory.total_paid, 0)) > 0;
+
+
+create or replace function archivedInspections(p_unit_id int, p_date timestamptz)
+returns table(unit_id int, model_name text, serial_number text, daily_rate numeric, deposit numeric, buffer_hours smallint, status text)
+language sql
+stable as $$
+    select eu.id, em.model_name, eu.serial_number, emh.daily_rate, emh.deposit, emh.buffer_hours, euh.status
+    from equipment_units as eu
+    join equipment_models as em on em.id = eu.model_id
+    left join equipment_units_history as euh on eu.id = euh.unit_id and euh.valid_period @> p_date
+    left join equipment_models_history as emh on eu.model_id = emh.model_id and emh.valid_period @> p_date
+    where eu.id = p_unit_id;
+$$;
+
+
 
 --sample data
 insert into equipment_categories (name, parent_id) values
@@ -391,14 +497,17 @@ insert into equipment_categories (name, parent_id) values
     ('Audio', null);
 
 insert into equipment_categories (name, parent_id) values
-    ('Kamery filmowe', 1);
+    ('Kamery filmowe', 1),
+    ('Oświetlenie',    null);
 
 insert into customers (client_type, phone_number, email_address, discount_rate) values
     ('INDIVIDUAL', '100200300', 'jan.kowalski@gmail.com', 10.00),
-    ('BUSINESS',   '400500600', 'studiofilm@gmail.com',   15.00);
+    ('BUSINESS',   '400500600', 'studiofilm@gmail.com',   15.00),
+    ('INDIVIDUAL', '500600700', 'anna.nowicka@gmail.com',  0.00);
 
 insert into individual_customers (clients_id, first_name, last_name, document_series) values
-    (1, 'Jan', 'Kowalski', 'ABC123456');
+    (1, 'Jan',  'Kowalski', 'ABC123456'),
+    (3, 'Anna', 'Nowicka',  'DEF654321');
 
 insert into business_customers (customer_id, company_name, nip_number, company_address, credit_limit, deferred_payment_days) values
     (2, 'Studio Film Sp. z o.o.', '1234567890', 'ul. Filmowa 10, Warszawa', 25000.00, 14);
@@ -414,7 +523,9 @@ insert into technician_certifications (technician_id, category_id, obtaining_cer
 insert into equipment_models (model_name, manufacturer, category_id, daily_rate, deposit, replacement_value, buffer_hours, technical_documentation) values
     ('Kamera Sony FX6',  'Sony',     3, 650.00, 3000.00, 28000.00, 24, '{"sensor": "Full-Frame", "mount": "E-mount"}'::jsonb),
     ('Mikrofon Rode NT1','Rode',     2,  60.00,  200.00,  1100.00, 12, '{"type": "condenser", "connector": "XLR"}'::jsonb),
-    ('Statyw Sachtler',  'Sachtler', 1, 120.00,    0.00,  4500.00,  0, null);
+    ('Statyw Sachtler',  'Sachtler', 1, 120.00,    0.00,  4500.00,  0, null),
+    ('Kamera Canon C70', 'Canon',    3, 500.00, 2500.00, 22000.00, 24, '{"sensor": "Super 35", "mount": "RF"}'::jsonb),
+    ('Lampa Aputure 600d','Aputure', 4, 250.00,  800.00,  8500.00, 12, '{"power": "600W", "mount": "Bowens"}'::jsonb);
 
 insert into equipment_models_history (model_id, daily_rate, deposit, replacement_value, buffer_hours, valid_period) values
     (1, 600.00, 2500.00, 28000.00, 24, '[2025-01-01 00:00:00+00, 2025-06-01 00:00:00+00)'::tstzrange),
@@ -432,7 +543,8 @@ insert into equipment_units (model_id, serial_number, inventory_code, location, 
     (2, 'SN654321', 'INV-AUD-001', 'Regał B2', '2025-04-15', 'AVAILABLE'),
     (2, 'SN654322', 'INV-AUD-002', 'Serwis',   '2025-04-15', 'MAINTENANCE'),
     (3, 'SN777001', 'INV-STA-001', 'Magazyn',  '2024-01-10', 'DAMAGED'),
-    (3, 'SN777002', 'INV-STA-002', 'Archiwum', '2022-05-20', 'RETIRED');
+    (3, 'SN777002', 'INV-STA-002', 'Archiwum', '2022-05-20', 'RETIRED'),
+    (4, 'SN888001', 'INV-CAM-002', 'Regał A2', '2025-05-10', 'AVAILABLE');
 
 insert into equipment_units_history (unit_id, status, valid_period) values
     (1, 'AVAILABLE',   '[2025-03-01 00:00:00+00,)'::tstzrange),
@@ -444,20 +556,27 @@ insert into equipment_units_history (unit_id, status, valid_period) values
 insert into kit_definitions (kit_name, is_active, discount_rate) values
     ('Zestaw filmowy',          true,  15.00),
     ('Zestaw Dokumentalny Pro', true,  20.00),
-    ('Zestaw Archiwalny',       false,  0.00);
+    ('Zestaw Archiwalny',       false,  0.00),
+    ('Zestaw Podwójny',         true,  25.00);
 
 insert into kit_items (kit_id, model_id, subkit_id, quantity) values
     (1, 1,    null, 1),
     (1, 2,    null, 2),
     (2, null, 1,    1),
-    (2, 3,    null, 1);
+    (2, 3,    null, 1),
+    (4, null, 1,    2),
+    (4, 2,    null, 1);
 
 insert into rental_orders (idempotency_key, customer_id, pricing_id, order_status, rental_start, rental_end, hold_expiry_date, actual_start, actual_end, required_deposit, rental_cost) values
     ('req-sample-1000', 2, 2,    'RETURNED',    '2026-05-01 08:00:00', '2026-05-05 08:00:00', null, '2026-05-01 08:10:00+02', '2026-05-05 07:50:00+02', 3200.00, 2772.00),
     ('req-sample-1001', 2, null, 'RESERVED',    '2026-06-10 10:00:00', '2026-06-12 10:00:00', '2026-06-09 10:00:00+02', null, null, 3000.00, 1300.00),
     ('req-sample-1002', 1, 1,    'CONFIRMED',   localtimestamp, localtimestamp + interval '2 days', null, null, null, 200.00, 108.00),
     ('req-sample-1003', 1, 1,    'CHECKED_OUT', localtimestamp - interval '5 days', localtimestamp - interval '2 days', null, current_timestamp - interval '5 days', null, 3000.00, 1950.00),
-    ('req-sample-1004', 2, 1,    'RESERVED',    localtimestamp + interval '5 days', localtimestamp + interval '7 days', current_timestamp + interval '1 day', null, null, 0.00, 240.00);
+    ('req-sample-1004', 2, 1,    'RESERVED',    localtimestamp + interval '5 days', localtimestamp + interval '7 days', current_timestamp + interval '1 day', null, null, 0.00, 240.00),
+    ('req-sample-1005', 1, 1,    'RETURNED',    '2026-07-10 09:00:00', '2026-07-12 09:00:00', null, '2026-07-10 09:05:00+02', '2026-07-12 08:50:00+02', 2500.00, 1000.00),
+    ('req-sample-1006', 3, 1,    'CLOSED',      '2026-08-01 09:00:00', '2026-08-01 17:00:00', null, '2026-08-01 09:00:00+02', '2026-08-01 17:00:00+02', 200.00,   60.00),
+    ('req-sample-1007', 3, 1,    'CANCELLED',   '2026-08-05 10:00:00', '2026-08-07 10:00:00', null, null, null, 3000.00, 1300.00),
+    ('req-sample-1008', 3, 1,    'EXPIRED',     '2026-08-10 10:00:00', '2026-08-12 10:00:00', '2026-08-09 10:00:00+02', null, null, 200.00, 120.00);
 
 insert into rental_order_items (order_id, unit_id, kit_id, reservation_start, reservation_end, daily_wage, buffer_hours, allocation_status) values
     (1000, 1, 1,    '2026-05-01 08:00:00', '2026-05-05 08:00:00', 650.00, 24, 'RETURNED'),
@@ -465,7 +584,11 @@ insert into rental_order_items (order_id, unit_id, kit_id, reservation_start, re
     (1001, 1, null, '2026-06-10 10:00:00', '2026-06-12 10:00:00', 650.00, 24, 'RESERVED'),
     (1002, 2, null, localtimestamp, localtimestamp + interval '2 days', 60.00, 12, 'RESERVED'),
     (1003, 1, null, localtimestamp - interval '5 days', localtimestamp - interval '2 days', 650.00, 24, 'CHECKED_OUT'),
-    (1004, 4, null, localtimestamp + interval '5 days', localtimestamp + interval '7 days', 120.00, 0, 'RESERVED');
+    (1004, 4, null, localtimestamp + interval '5 days', localtimestamp + interval '7 days', 120.00, 0, 'RESERVED'),
+    (1005, 6, null, '2026-07-10 09:00:00', '2026-07-12 09:00:00', 500.00, 24, 'RETURNED'),
+    (1006, 2, null, '2026-08-01 09:00:00', '2026-08-01 17:00:00',  60.00, 12, 'RETURNED'),
+    (1007, 1, null, '2026-08-05 10:00:00', '2026-08-07 10:00:00', 650.00, 24, 'CANCELLED'),
+    (1008, 2, null, '2026-08-10 10:00:00', '2026-08-12 10:00:00',  60.00, 12, 'CANCELLED');
 
 insert into order_technicians (order_id, technician_id, category_id, duty_period, hourly_wage, booking_status) values
     (1000, 1, 1, '[2026-05-01 08:00:00, 2026-05-05 16:00:00)'::tsrange, 120.50, 'COMPLETED'),
@@ -484,7 +607,10 @@ insert into operations_history (order_id, idempotency_key, operation_date, amoun
     (1000, 'pay-2026-002', '2026-05-05 08:05:00+00',  150.00, 'OTHER',         'DAMAGE_DEDUCTION'),
     (1000, 'pay-2026-003', '2026-05-05 08:10:00+00', 3050.00, 'CARD',          'DEPOSIT_REFUND'),
     (1000, 'pay-2026-004', '2026-05-05 08:12:00+00',  100.00, 'CASH',          'LATE_FEE_CHARGE'),
-    (1001, 'pay-2026-005', '2026-06-08 15:00:00+00',  390.00, 'PAYPAL',        'ADVANCE_PAYMENT');
+    (1001, 'pay-2026-005', '2026-06-08 15:00:00+00',  390.00, 'PAYPAL',        'ADVANCE_PAYMENT'),
+    (1005, 'pay-2026-006', '2026-07-10 09:00:00+00', 1000.00, 'CARD',          'FINAL_PAYMENT'),
+    (1002, 'pay-2026-007', '2026-12-08 10:00:00+00',   35.00, 'CASH',          'ADVANCE_PAYMENT'),
+    (1006, 'pay-2026-008', '2026-08-01 09:00:00+00',   60.00, 'CARD',          'FINAL_PAYMENT');
 
 
 
