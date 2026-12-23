@@ -209,3 +209,51 @@ select * from equipment_units_history where unit_id = 2 order by id;
 
 update equipment_models set daily_rate = 700.00 where id = 1;
 select * from equipment_models_history where model_id = 1 order by id;
+
+select placeOrder(1, '2026-12-28 10:00:00', '2026-12-30 10:00:00', 'lab8-order-1',
+                  '[{"kit_id": 1, "quantity": 1}]'::jsonb,
+                  '[{"technician_id": 1, "category_id": 1}]'::jsonb);
+select placeOrder(1, '2026-12-28 10:00:00', '2026-12-30 10:00:00', 'lab8-order-1',
+                  '[{"kit_id": 1, "quantity": 1}]'::jsonb,
+                  '[{"technician_id": 1, "category_id": 1}]'::jsonb);
+select * from rental_orders where idempotency_key = 'lab8-order-1';
+select * from rental_order_items where order_id = (select id from rental_orders where idempotency_key = 'lab8-order-1');
+select * from order_technicians where order_id = (select id from rental_orders where idempotency_key = 'lab8-order-1');
+
+select placeOrder(4, '2026-12-28 10:00:00', '2026-12-30 10:00:00', 'lab8-blocked', '[{"model_id": 5, "quantity": 1}]'::jsonb);
+select placeOrder(1, '2026-12-28 10:00:00', '2026-12-30 10:00:00', 'lab8-inactive-kit', '[{"kit_id": 3, "quantity": 1}]'::jsonb);
+select placeOrder(1, '2026-12-28 10:00:00', '2026-12-30 10:00:00', 'lab8-no-units', '[{"model_id": 5, "quantity": 2}]'::jsonb);
+select placeOrder(1, '2026-12-28 10:00:00', '2026-12-30 10:00:00', 'lab8-tech-inactive', '[{"model_id": 5, "quantity": 1}]'::jsonb, '[{"technician_id": 3, "category_id": 4}]'::jsonb);
+select placeOrder(1, '2026-12-28 10:00:00', '2026-12-30 10:00:00', 'lab8-tech-expired-cert', '[{"model_id": 5, "quantity": 1}]'::jsonb, '[{"technician_id": 2, "category_id": 3}]'::jsonb);
+select placeOrder(1, '2026-12-28 10:00:00', '2026-12-30 10:00:00', 'lab8-tech-conflict', '[{"model_id": 5, "quantity": 1}]'::jsonb, '[{"technician_id": 1, "category_id": 1}]'::jsonb);
+
+select payment_confirmation((select id from rental_orders where idempotency_key = 'lab8-order-1'), 100.00, 'CARD', 'ADVANCE_PAYMENT', 'lab8-pay-1');
+select order_status from rental_orders where idempotency_key = 'lab8-order-1';
+select payment_confirmation((select id from rental_orders where idempotency_key = 'lab8-order-1'), 3000.00, 'BANK_TRANSFER', 'ADVANCE_PAYMENT', 'lab8-pay-2');
+select payment_confirmation((select id from rental_orders where idempotency_key = 'lab8-order-1'), 3000.00, 'BANK_TRANSFER', 'ADVANCE_PAYMENT', 'lab8-pay-2');
+select order_status from rental_orders where idempotency_key = 'lab8-order-1';
+select * from operations_history where idempotency_key in ('lab8-pay-1', 'lab8-pay-2');
+select payment_confirmation(1007, 100.00, 'CARD', 'ADVANCE_PAYMENT', 'lab8-pay-cancelled');
+
+select reservation_return(1003, 'Marek Magazynier',
+                          '[{"unit_id": 1, "assessment": "DAMAGED", "fine": 500.00, "notes": {"opis": "pęknięty ekran"}}]'::jsonb);
+select order_status, actual_start, actual_end from rental_orders where id = 1003;
+select current_status from equipment_units where id = 1;
+select * from equipment_units_history where unit_id = 1 order by id;
+select * from inspections where order_id = 1003;
+select * from operations_history where order_id = 1003;
+select reservation_return(1003, 'Marek Magazynier');
+
+select placeOrder(3, '2027-01-15 10:00:00', '2027-01-17 10:00:00', 'lab8-expire-test',
+                  '[{"model_id": 5, "quantity": 1}]'::jsonb,
+                  '[{"technician_id": 2, "category_id": 2}]'::jsonb);
+update rental_orders
+set hold_expiry_date = current_timestamp - interval '1 hour'
+where idempotency_key = 'lab8-expire-test';
+call cancel_expired_orders();
+select order_status from rental_orders where idempotency_key = 'lab8-expire-test';
+select allocation_status from rental_order_items where order_id = (select id from rental_orders where idempotency_key = 'lab8-expire-test');
+select booking_status from order_technicians where order_id = (select id from rental_orders where idempotency_key = 'lab8-expire-test');
+select placeOrder(3, '2027-01-15 10:00:00', '2027-01-17 10:00:00', 'lab8-after-expire',
+                  '[{"model_id": 5, "quantity": 1}]'::jsonb,
+                  '[{"technician_id": 2, "category_id": 2}]'::jsonb);
