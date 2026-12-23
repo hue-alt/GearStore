@@ -42,4 +42,5 @@ drop table if exists individual_customers cascade;
 drop table if exists customers cascade;
 drop table if exists equipment_categories cascade;
 drop sequence if exists test_sequence;
+drop role if exists auditor, client, worker;
 
