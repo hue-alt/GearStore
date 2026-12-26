@@ -445,7 +445,8 @@ create or replace view borrowers as
 ),
     rentalHistory as (
         select ro.customer_id,
-            coalesce(sum(oh.amount) filter (where oh.operation_type in ('ADVANCE_PAYMENT', 'FINAL_PAYMENT')), 0) as total_paid,
+            coalesce(sum(oh.amount) filter (where oh.operation_type in ('ADVANCE_PAYMENT', 'FINAL_PAYMENT')), 0)
+            + coalesce(sum(oh.payment_amount) filter (where oh.operation_type in ('DEPOSIT_LOCK', 'DEPOSIT_REFUND') and ro.order_status = 'CLOSED'), 0) as total_paid,
             coalesce(sum(oh.amount) filter (where oh.operation_type in ('LATE_FEE_CHARGE', 'DAMAGE_DEDUCTION')), 0) as total_penalties
         from operations_history as oh
         join rental_orders as ro on ro.id = oh.order_id

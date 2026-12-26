@@ -42,5 +42,17 @@ drop table if exists individual_customers cascade;
 drop table if exists customers cascade;
 drop table if exists equipment_categories cascade;
 drop sequence if exists test_sequence;
+do $$
+begin
+    if exists (select 1 from pg_roles where rolname = 'auditor') then
+        revoke all on schema public from auditor;
+    end if;
+    if exists (select 1 from pg_roles where rolname = 'client') then
+        revoke all on schema public from client;
+    end if;
+    if exists (select 1 from pg_roles where rolname = 'worker') then
+        revoke all on schema public from worker;
+    end if;
+end $$;
 drop role if exists auditor, client, worker;
 
