@@ -1,3 +1,4 @@
+from datetime import date, datetime
 from fastapi import FastAPI, HTTPException
 from psycopg import errors
 from psycopg.rows import dict_row
@@ -6,8 +7,14 @@ from src.schemas import BusinessCustomer, IndividualCustomer, PaymentRequest, Pl
 from src.dbconnect import get_connection
 
 app = FastAPI(title="GearStore API")
+
+
 @app.get("/health")
 def health_check():
+    with get_connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute("select 1")
+            cursor.fetchone()
     return {"status": "ok"}
 
 @app.get("/reports/today")
@@ -62,7 +69,9 @@ def get_borrowers_report():
 
 
 @app.get("/units/available")
-def get_available_units(start: str, end: str):
+def get_available_units(start: datetime, end: datetime):
+    if start >= end:
+        raise HTTPException(status_code=400, detail="start must be earlier than end")
     with get_connection() as connection:
         with connection.cursor(row_factory=dict_row) as cursor:
             cursor.execute(
@@ -72,7 +81,9 @@ def get_available_units(start: str, end: str):
             return cursor.fetchall()
 
 @app.get("/reports/calendar")
-def get_calendar_report(start: str, end: str):
+def get_calendar_report(start: date, end: date):
+    if start > end:
+        raise HTTPException(status_code=400, detail="start must not be after end")
     with get_connection() as connection:
         with connection.cursor(row_factory=dict_row) as cursor:
             cursor.execute(
@@ -83,7 +94,7 @@ def get_calendar_report(start: str, end: str):
 
 
 @app.get("/units/{unit_id}/history")
-def get_unit_history(unit_id: int, date: str):
+def get_unit_history(unit_id: int, date: datetime):
     with get_connection() as connection:
         with connection.cursor(row_factory=dict_row) as cursor:
             cursor.execute(
@@ -383,39 +394,17 @@ def checkout_order(order_id: int):
         with connection.cursor(row_factory=dict_row) as cursor:
             try:
                 cursor.execute(
-                    "select order_status from rental_orders where id = %s for update",
+                    "select 1 from rental_orders where id = %s",
                     (order_id,),
                 )
                 if cursor.fetchone() is None:
                     connection.rollback()
                     raise HTTPException(status_code=404, detail="Order not found")
                 cursor.execute(
-                    """
-                    update rental_orders
-                    set order_status = 'CHECKED_OUT',
-                        actual_start = coalesce(actual_start, now())
-                    where id = %s
-                    returning *
-                    """,
+                    "select * from checkout_order(%s::int)",
                     (order_id,),
                 )
                 updated_order = cursor.fetchone()
-                cursor.execute(
-                    """
-                    update rental_order_items
-                    set allocation_status = 'CHECKED_OUT'
-                    where order_id = %s and allocation_status = 'RESERVED'
-                    """,
-                    (order_id,),
-                )
-                cursor.execute(
-                    """
-                    update order_technicians
-                    set booking_status = 'CONFIRMED'
-                    where order_id = %s and booking_status = 'RESERVED'
-                    """,
-                    (order_id,),
-                )
                 connection.commit()
                 return updated_order
             except errors.RaiseException as error:
@@ -429,38 +418,17 @@ def cancel_order(order_id: int):
         with connection.cursor(row_factory=dict_row) as cursor:
             try:
                 cursor.execute(
-                    "select order_status from rental_orders where id = %s for update",
+                    "select 1 from rental_orders where id = %s",
                     (order_id,),
                 )
                 if cursor.fetchone() is None:
                     connection.rollback()
                     raise HTTPException(status_code=404, detail="Order not found")
                 cursor.execute(
-                    """
-                    update rental_orders
-                    set order_status = 'CANCELLED'
-                    where id = %s
-                    returning *
-                    """,
+                    "select * from cancel_order(%s::int)",
                     (order_id,),
                 )
                 updated_order = cursor.fetchone()
-                cursor.execute(
-                    """
-                    update rental_order_items
-                    set allocation_status = 'CANCELLED'
-                    where order_id = %s and allocation_status = 'RESERVED'
-                    """,
-                    (order_id,),
-                )
-                cursor.execute(
-                    """
-                    update order_technicians
-                    set booking_status = 'CANCELLED'
-                    where order_id = %s and booking_status in ('RESERVED', 'CONFIRMED')
-                    """,
-                    (order_id,),
-                )
                 connection.commit()
                 return updated_order
             except errors.RaiseException as error:
@@ -474,19 +442,14 @@ def close_order(order_id: int):
         with connection.cursor(row_factory=dict_row) as cursor:
             try:
                 cursor.execute(
-                    "select order_status from rental_orders where id = %s for update",
+                    "select 1 from rental_orders where id = %s",
                     (order_id,),
                 )
                 if cursor.fetchone() is None:
                     connection.rollback()
                     raise HTTPException(status_code=404, detail="Order not found")
                 cursor.execute(
-                    """
-                    update rental_orders
-                    set order_status = 'CLOSED'
-                    where id = %s
-                    returning *
-                    """,
+                    "select * from close_order(%s::int)",
                     (order_id,),
                 )
                 updated_order = cursor.fetchone()

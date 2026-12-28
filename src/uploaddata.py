@@ -245,5 +245,9 @@ def upload_all():
                         testgenerator.operation_types,
                     ),
                 )
+                cursor.execute(
+                    "insert into payment_idempotency_keys (idempotency_key, order_id, payment_id) "
+                    "select idempotency_key, order_id, id from operations_history"
+                )
 if __name__ == "__main__":
     upload_all()

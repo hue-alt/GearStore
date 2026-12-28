@@ -5,6 +5,7 @@ from faker import Faker
 Faker.seed(42)
 random.seed(42)
 fake = Faker('pl_PL')
+today = date.today()
 
 #customers table
 client_type_posibilites = ('INDIVIDUAL', 'BUSINESS')
@@ -13,7 +14,7 @@ client_phone_numbers = [fake.unique.numerify('#########') for _ in range(1000)]
 email_addresses = [fake.unique.email() for _ in range(1000)]
 discounts = [round(random.random() * 25, 2) for _ in range(1000)]
 blocked_accounts = [random.random() < 0.1 for _ in range(1000)]
-register_date = [fake.date_between(start_date=date(2024, 1, 1), end_date=date(2026, 12, 31)) for _ in range(1000)]
+register_date = [fake.date_between(start_date=date(2024, 1, 1), end_date=today) for _ in range(1000)]
 
 #individual_customers table
 ind_clients_id = []
@@ -170,7 +171,7 @@ unit_status_possibilities = ('AVAILABLE', 'DAMAGED', 'MAINTENANCE', 'RETIRED')
 unit_model_ids = [(unit_index % model_count) + 1 for unit_index in range(1000)]
 serial_numbers = [fake.unique.bothify('SN-########') for _ in range(1000)]
 inventory_codes = [f"INV-{unit_index + 1:04d}" for unit_index in range(1000)]
-purchase_dates = [fake.date_between(start_date=date(2020, 1, 1), end_date=date(2026, 6, 30)) for _ in range(1000)]
+purchase_dates = [fake.date_between(start_date=date(2020, 1, 1), end_date=today - timedelta(days=180)) for _ in range(1000)]
 current_statuses = random.choices(unit_status_possibilities, weights=[82, 6, 8, 4], k=1000)
 locations = [
     'Serwis' if status == 'MAINTENANCE' else
@@ -207,9 +208,9 @@ for kit_id in range(1, kit_count + 1):
         kit_item_quantities.append(1)
 
 # equipment_models_history table
-reference_now = datetime(2026, 12, 26, 12, 0, 0)
+reference_now = datetime(today.year, today.month, today.day, 12, 0, 0)
 min_partition_date = datetime(2024, 1, 1, 0, 5, 0)
-max_partition_date = datetime(2026, 12, 31, 23, 50, 0)
+max_partition_date = datetime(max(2028, today.year), 12, 31, 23, 50, 0)
 
 model_history_update_model_ids = []
 model_history_update_starts = []
@@ -257,10 +258,10 @@ selected_unit_ids = non_available_unit_ids + random.sample(available_unit_ids, k
 
 for unit_id in selected_unit_ids:
     history_start_date = max(date(2024, 1, 1), purchase_dates[unit_id - 1])
-    if history_start_date >= date(2026, 5, 1):
+    if history_start_date >= today - timedelta(days=60):
         continue
     change_date = datetime.combine(
-        fake.date_between(start_date=history_start_date + timedelta(days=30), end_date=date(2026, 11, 15)),
+        fake.date_between(start_date=history_start_date + timedelta(days=30), end_date=today - timedelta(days=15)),
         datetime.min.time(),
     ).replace(hour=random.randint(8, 18))
     previous_start = datetime.combine(history_start_date, datetime.min.time())
@@ -308,9 +309,13 @@ for order_index, order_status in enumerate(order_status_plan):
     order_id = 1000 + order_index
 
     if order_status in ('CLOSED', 'RETURNED', 'CANCELLED', 'EXPIRED'):
-        target_year = random.choices((2024, 2025, 2026), weights=(30, 35, 35), k=1)[0]
+        past_years = tuple(range(2024, today.year + 1))
+        year_weights = [30, 35] + [35] * max(1, len(past_years) - 2)
+        target_year = random.choices(past_years, weights=year_weights[:len(past_years)], k=1)[0]
         month = random.choices(range(1, 13), weights=month_weights, k=1)[0]
-        max_day = 15 if (target_year == 2026 and month == 12) else 28 if month == 2 else 30 if month in (4, 6, 9, 11) else 31
+        if target_year == today.year and month > today.month:
+            month = today.month
+        max_day = max(1, today.day - 13) if (target_year == today.year and month == today.month) else 28 if month == 2 else 30 if month in (4, 6, 9, 11) else 31
         start_date = date(target_year, month, random.randint(1, max_day))
         duration_days = random.choices((1, 2, 3, 4, 5, 6, 7, 10), weights=[20, 25, 18, 12, 8, 6, 7, 4], k=1)[0]
         rental_start = datetime(start_date.year, start_date.month, start_date.day, random.choice((8, 9, 10, 12, 14, 16)), 0)
@@ -658,10 +663,10 @@ for item_order_id, item_unit_id in zip(item_order_ids, item_unit_ids):
     unit_last_order[item_unit_id] = item_order_id
 
 for unit_id in random.sample(list(unit_last_order.keys()), k=min(80, len(unit_last_order))):
-    maintenance_date = fake.date_between(start_date=max(date(2024, 1, 1), purchase_dates[unit_id - 1]), end_date=date(2026, 12, 15))
+    maintenance_date = fake.date_between(start_date=max(date(2024, 1, 1), purchase_dates[unit_id - 1]), end_date=today - timedelta(days=5))
     maintenance_timestamp = datetime.combine(maintenance_date, datetime.min.time()).replace(hour=random.randint(9, 16))
     add_inspection(
-        unit_last_order[unit_id],
+        None,
         unit_id,
         'MAINTENANCE',
         maintenance_timestamp,
@@ -758,12 +763,21 @@ for order_index in range(1000):
     elif order_status in ('CANCELLED', 'EXPIRED') and random.random() < 0.08:
         add_operation(order_id, f"pay-{order_id}-advance", base_payment_date, round(max(1.0, rental_cost * 0.10), 2), payment_method, 'ADVANCE_PAYMENT')
 
-for correction_index in range(3):
+correction_orders = [
+    (order_index, current_order_id)
+    for order_index, (current_order_id, current_status) in enumerate(zip(order_ids, order_statuses))
+    if current_status in ('CHECKED_OUT', 'RETURNED')
+][:3]
+
+for correction_index, (order_index, correction_order_id) in enumerate(correction_orders):
+    correction_amount = round(random.uniform(10.0, 50.0), 2)
+    if correction_index == 0:
+        correction_amount = -correction_amount
     add_operation(
-        order_ids[correction_index],
+        correction_order_id,
         f"pay-correction-{correction_index + 1}",
-        order_rental_starts[correction_index] + timedelta(days=5),
-        round(random.uniform(10.0, 50.0), 2),
+        order_rental_starts[order_index] + timedelta(days=1),
+        correction_amount,
         'OTHER',
         'CORRECTION',
     )
