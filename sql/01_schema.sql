@@ -19,26 +19,33 @@ create table if not exists customers(
     discount_rate numeric(5, 2) not null default 0,
     check(discount_rate >= 0 and discount_rate <= 50),
     blocked_account boolean default false not null,
-    register_date timestamptz default current_timestamp not null
+    register_date timestamptz default current_timestamp not null,
+    unique (id, client_type)
 );
 
 create table if not exists individual_customers(
-    clients_id int primary key references customers(id) on delete cascade,
+    clients_id int primary key,
+    client_type text not null default 'INDIVIDUAL'
+    check(client_type = 'INDIVIDUAL'),
     first_name text not null,
     middle_name text,
     last_name text not null,
-    document_series text unique not null
+    document_series text unique not null,
+    foreign key (clients_id, client_type) references customers(id, client_type) on delete cascade
 );
 
 create table if not exists business_customers(
-    customer_id int primary key references customers(id) on delete cascade,
+    customer_id int primary key,
+    client_type text not null default 'BUSINESS'
+    check(client_type = 'BUSINESS'),
     company_name text not null,
     nip_number text unique not null,
     company_address text not null,
     credit_limit numeric(12, 2) not null,
     check(credit_limit >= 0),
     deferred_payment_days smallint default 0 not null,
-    check(deferred_payment_days >= 0)
+    check(deferred_payment_days >= 0),
+    foreign key (customer_id, client_type) references customers(id, client_type) on delete cascade
 );
 
 create table if not exists technicians(
@@ -99,7 +106,10 @@ create table if not exists pricing_rules(
     max_days int not null,
     discount_rate numeric(5, 2) not null,
     check(min_days > 0 and max_days > 0 and min_days <= max_days and discount_rate >= 0 and discount_rate <= 50),
-    is_active boolean not null default true
+    is_active boolean not null default true,
+    exclude using gist (
+        int4range(min_days, max_days, '[]') with &&
+    ) where (is_active)
 );
 
 create table if not exists equipment_units(
@@ -205,10 +215,11 @@ create table if not exists order_technicians(
 
 create table if not exists inspections(
     id int generated always as identity,
-    order_id int not null references rental_orders(id),
+    order_id int references rental_orders(id),
     unit_id int not null references equipment_units(id),
     inspection_type text not null,
     check(inspection_type = 'CHECK_OUT' or inspection_type = 'CHECK_IN' or inspection_type = 'MAINTENANCE'),
+    check(inspection_type = 'MAINTENANCE' or order_id is not null),
     inspection_date timestamptz not null default current_timestamp,
     inspector_name text not null,
     assessment text not null,
@@ -228,6 +239,12 @@ create table if not exists inspections_2025 partition of inspections
 create table if not exists inspections_2026 partition of inspections
     for values from ('2026-01-01 00:00:00+00') to ('2027-01-01 00:00:00+00');
 
+create table if not exists inspections_2027 partition of inspections
+    for values from ('2027-01-01 00:00:00+00') to ('2028-01-01 00:00:00+00');
+
+create table if not exists inspections_2028 partition of inspections
+    for values from ('2028-01-01 00:00:00+00') to ('2029-01-01 00:00:00+00');
+
 create table if not exists default_option partition of inspections
     default;
 
@@ -238,7 +255,6 @@ create table if not exists operations_history(
     idempotency_key text not null,
     operation_date timestamptz not null default current_timestamp,
     amount numeric(12, 2) not null,
-    check(amount > 0),
     payment_method text not null,
     check(payment_method = 'CASH' or payment_method = 'CARD' or payment_method = 'BANK_TRANSFER'
               or payment_method = 'PAYPAL' or payment_method = 'OTHER'),
@@ -248,6 +264,7 @@ create table if not exists operations_history(
               or operation_type = 'DEPOSIT_REFUND' or operation_type = 'LATE_FEE_CHARGE'
               or operation_type = 'DAMAGE_DEDUCTION'
               or operation_type = 'CORRECTION'),
+    check((operation_type = 'CORRECTION' and amount <> 0) or (operation_type <> 'CORRECTION' and amount > 0)),
     payment_amount numeric(12, 2) generated always as (
         case
             when operation_type = 'DEPOSIT_REFUND' then -amount
@@ -267,5 +284,17 @@ create table if not exists operations_history_2025 partition of operations_histo
 create table if not exists operations_history_2026 partition of operations_history
     for values from('2026-01-01 00:00:00+00') to ('2027-01-01 00:00:00+00');
 
+create table if not exists operations_history_2027 partition of operations_history
+    for values from('2027-01-01 00:00:00+00') to ('2028-01-01 00:00:00+00');
+
+create table if not exists operations_history_2028 partition of operations_history
+    for values from('2028-01-01 00:00:00+00') to ('2029-01-01 00:00:00+00');
+
 create table if not exists default_operations partition of operations_history
     default;
+
+create table if not exists payment_idempotency_keys(
+    idempotency_key text primary key,
+    order_id int not null references rental_orders(id),
+    payment_id int
+);
