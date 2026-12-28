@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  database-tests:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: gearstore
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d gearstore"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      DB_HOST: 127.0.0.1
+      DB_PORT: 5432
+      DB_NAME: gearstore
+      DB_USER: postgres
+      DB_PASSWORD: ci_password
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install "psycopg[binary]" python-dotenv faker pytest
+
+      - name: Ensure psql client is installed
+        run: command -v psql >/dev/null || (sudo apt-get update && sudo apt-get install -y postgresql-client)
+
+      - name: Load SQL schema and verify reset cycle
+        run: |
+          export PGPASSWORD="$DB_PASSWORD"
+          for file in sql/01_schema.sql sql/02_views_and_queries.sql sql/03_triggers_and_procedures.sql sql/04_indexes_and_roles.sql; do
+            psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_NAME" -v ON_ERROR_STOP=1 -f "$file"
+          done
+          psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_NAME" -v ON_ERROR_STOP=1 -f clear.sql
+          for file in sql/01_schema.sql sql/02_views_and_queries.sql sql/03_triggers_and_procedures.sql sql/04_indexes_and_roles.sql; do
+            psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_NAME" -v ON_ERROR_STOP=1 -f "$file"
+          done
+
+      - name: Seed database
+        run: python src/uploaddata.py
+
+      - name: Run pytest
+        run: pytest -v
