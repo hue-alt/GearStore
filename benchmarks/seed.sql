@@ -28,7 +28,7 @@ select
     'Regał A' || (1 + (g % 20)),
     date '2024-01-01' + (g % 365),
     'AVAILABLE'
-from generate_series(1, 1000) as g;
+from generate_series(1, 10000) as g;
 
 insert into equipment_units_history (unit_id, status, valid_period)
 select
@@ -52,6 +52,17 @@ select
     500,
     1000 + (g % 2000)
 from generate_series(1, 100000) as g;
+
+insert into rental_order_items (order_id, unit_id, reservation_start, reservation_end, daily_wage, buffer_hours, allocation_status)
+select
+    1000 + g,
+    1 + (g % 10000),
+    case when g <= 500 then '2026-06-01 10:00:00'::timestamp else '2024-01-01 10:00:00'::timestamp + (g % 700) * interval '1 day' end,
+    case when g <= 500 then '2026-06-03 10:00:00'::timestamp else '2024-01-03 10:00:00'::timestamp + (g % 700) * interval '1 day' end,
+    250,
+    24,
+    case when g <= 500 then 'RESERVED' else 'RETURNED' end
+from generate_series(1, 50000) as g;
 
 insert into operations_history (order_id, idempotency_key, operation_date, amount, payment_method, operation_type)
 select

@@ -544,3 +544,131 @@ def test_concurrent_race():
             connection.commit()
 
 
+def test_order_happy_path():
+    with get_connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                select id from customers
+                where client_type = 'INDIVIDUAL'
+                  and not blocked_account
+                order by id limit 1
+                """
+            )
+            customer_id = cursor.fetchone()[0]
+
+            cursor.execute(
+                """
+                select eu.id, eu.model_id
+                from equipment_units eu
+                join equipment_models em on em.id = eu.model_id
+                where eu.current_status = 'AVAILABLE'
+                  and em.deposit > 200
+                order by eu.id limit 1
+                """
+            )
+            unit_id, model_id = cursor.fetchone()
+            items = Jsonb([{"model_id": model_id, "quantity": 1}])
+
+            cursor.execute(
+                """
+                select placeOrder(
+                    %s, '2028-10-10 10:00:00', '2028-10-12 10:00:00',
+                    'pytest-happy-order', %s
+                )
+                """,
+                (customer_id, items),
+            )
+            order_id = cursor.fetchone()[0]
+
+            cursor.execute(
+                """
+                select order_status, rental_cost, required_deposit, pricing_id
+                from rental_orders
+                where id = %s
+                """,
+                (order_id,),
+            )
+            status, rental_cost, required_deposit, pricing_id = cursor.fetchone()
+            assert status == "RESERVED"
+            assert pricing_id is not None
+
+            cursor.execute(
+                "select unit_id from rental_order_items where order_id = %s",
+                (order_id,),
+            )
+            assigned_unit_id = cursor.fetchone()[0]
+
+            advance = round(float(rental_cost) * 0.40, 2)
+            cursor.execute(
+                """
+                select payment_confirmation(
+                    %s::int, %s::numeric, 'CARD', 'ADVANCE_PAYMENT', 'pytest-happy-adv'
+                )
+                """,
+                (order_id, advance),
+            )
+            cursor.execute(
+                "select order_status from rental_orders where id = %s",
+                (order_id,),
+            )
+            assert cursor.fetchone()[0] == "CONFIRMED"
+
+            cursor.execute(
+                """
+                select payment_confirmation(
+                    %s::int, %s::numeric, 'CARD', 'DEPOSIT_LOCK', 'pytest-happy-dep-lock'
+                )
+                """,
+                (order_id, required_deposit),
+            )
+
+            cursor.execute("select order_status from checkout_order(%s::int)", (order_id,))
+            assert cursor.fetchone()[0] == "CHECKED_OUT"
+
+            inspections = Jsonb(
+                [
+                    {
+                        "unit_id": assigned_unit_id,
+                        "assessment": "DAMAGED",
+                        "fine": 100.00,
+                        "notes": {"issue": "scratched housing"},
+                    }
+                ]
+            )
+            cursor.execute(
+                """
+                select reservation_return(
+                    %s::int, 'Jan Inspektor', %s::jsonb, '2028-10-12 10:00:00+00'::timestamptz
+                )
+                """,
+                (order_id, inspections),
+            )
+            total_penalty = float(cursor.fetchone()[0])
+            assert total_penalty == 100.00
+
+            remaining_rental = round(float(rental_cost) - advance, 2)
+            cursor.execute(
+                """
+                select payment_confirmation(
+                    %s::int, %s::numeric, 'CARD', 'FINAL_PAYMENT', 'pytest-happy-final'
+                )
+                """,
+                (order_id, remaining_rental),
+            )
+
+            deposit_refund = round(float(required_deposit) - total_penalty, 2)
+            cursor.execute(
+                """
+                select payment_confirmation(
+                    %s::int, %s::numeric, 'CARD', 'DEPOSIT_REFUND', 'pytest-happy-dep-ref'
+                )
+                """,
+                (order_id, deposit_refund),
+            )
+
+            cursor.execute("select order_status from close_order(%s::int)", (order_id,))
+            assert cursor.fetchone()[0] == "CLOSED"
+        connection.rollback()
+
+

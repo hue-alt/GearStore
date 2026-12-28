@@ -14,3 +14,7 @@ where technical_documentation @> '{"mount": "PL"}';
 explain (analyze, buffers)
 select * from equipment_units_history
 where unit_id = 10 and valid_period @> '2025-06-01 12:00:00+00'::timestamptz;
+
+explain (analyze, buffers)
+select * from getAvailableUnits('2026-06-01 10:00:00', '2026-06-03 10:00:00')
+where model_id = 5;
